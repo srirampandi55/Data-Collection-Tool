@@ -1,0 +1,8 @@
+# Python
+__pycache__/
+*.pyc
+
+recordings/
+outputs/
+config/
+log/
