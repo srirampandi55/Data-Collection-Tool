@@ -57,7 +57,7 @@ class MainWindow:
         bar.pack_propagate(False)
 
         tk.Label(
-            bar, text="● LONI",
+            bar, text="Location📍 LONI, UP",
             font=("Segoe UI", 14, "bold"),
             bg=HEADER_BG, fg=ACCENT
         ).pack(side="left", padx=20)
@@ -83,9 +83,11 @@ class MainWindow:
     # -------- HOME --------
 
     def show_home_page(self):
-        # Stop any running animations from prior screens
+        # Stop any running animations / inline preview from prior screens
         if hasattr(self, "_stop_animations"):
             self._stop_animations()
+        if hasattr(self, "_inline_stop_preview"):
+            self._inline_stop_preview()
         self._clear()
         self._header("Home", show_back=False)
 
@@ -116,15 +118,12 @@ class MainWindow:
              "Save video chunks from recordings",
              "#a78bfa",  # soft purple
              lambda: self.open_image_collection("video")),
-            ("◫  Configure ROI",
-             "Define a region of interest",
-             "#7df09a",  # lime
-             self.open_roi_picker_chooser),
             ("⚙  Settings",
-             "Defaults and recorder options",
+             "Cameras, ROI, paths, schedule",
              "#ffcc66",  # amber
-             self.open_settings),
+             self.open_settings_screen),
         ]
+        
 
         for i, (title, subtitle, color, cmd) in enumerate(cards):
             r, c = divmod(i, 2)
@@ -188,9 +187,155 @@ class MainWindow:
         for widget in self.root.winfo_children():
             widget.destroy()
 
+    def open_settings_screen(self):
+        """Render Settings inside the main window (no popup)."""
+        # Stop any leftover animations / inline preview from prior screens
+        if hasattr(self, "_stop_animations"):
+            self._stop_animations()
+        if hasattr(self, "_inline_stop_preview"):
+            self._inline_stop_preview()
+        from gui.settings import render_settings_screen
+        render_settings_screen(self)
+
+    # Old alias - some code may still call open_settings()
     def open_settings(self):
-        from gui.settings import SettingsWindow
-        SettingsWindow(self.root)
+        self.open_settings_screen()
+
+    # -------- FULL ROI SCREEN (in main window, no popup) --------
+
+    def open_roi_screen(self):
+        """
+        Standalone Configure ROI screen rendered inside the main window.
+        User picks Bay + Camera, hits Open, live preview + interactive
+        ROI box appear in the same window.
+        """
+        # Stop any leftover animations / inline preview
+        if hasattr(self, "_stop_animations"):
+            self._stop_animations()
+        if hasattr(self, "_inline_stop_preview"):
+            self._inline_stop_preview()
+
+        self._clear()
+        self._header("Configure ROI")
+
+        cfg = load_camera_config()
+        bays = [s for s in cfg.sections() if s != "recording"]
+        if not bays:
+            tk.Label(
+                self.root,
+                text="No bays configured in cameras.ini.",
+                font=("Segoe UI", 12), bg=BG, fg=DANGER
+            ).pack(pady=40)
+            ttk.Button(
+                self.root, text="Back to Home", width=20,
+                command=self.show_home_page
+            ).pack(pady=10)
+            return
+
+        # Top selector bar (Bay + Camera dropdowns + Open button)
+        selector = tk.Frame(self.root, bg=BG)
+        selector.pack(pady=15)
+
+        tk.Label(
+            selector, text="Bay:", bg=BG, fg=TEXT,
+            font=("Segoe UI", 11)
+        ).pack(side="left", padx=(20, 6))
+
+        sel_bay = tk.StringVar(value=bays[0])
+        ttk.OptionMenu(
+            selector, sel_bay, bays[0], *bays
+        ).pack(side="left", padx=4)
+
+        tk.Label(
+            selector, text="  Camera:", bg=BG, fg=TEXT,
+            font=("Segoe UI", 11)
+        ).pack(side="left", padx=(15, 6))
+
+        sel_cam = tk.StringVar(value="truck")
+        ttk.OptionMenu(
+            selector, sel_cam, "truck", "truck", "conveyor"
+        ).pack(side="left", padx=4)
+
+        ttk.Button(
+            selector, text="Open Live Preview", width=20,
+            style="Accent.TButton",
+            command=lambda: self._roi_screen_open(
+                sel_bay.get(), sel_cam.get(), cfg
+            )
+        ).pack(side="left", padx=15)
+
+        # Body container where preview goes once user clicks Open
+        self._roi_screen_body = tk.Frame(self.root, bg=BG)
+        self._roi_screen_body.pack(fill="both", expand=True)
+
+        tk.Label(
+            self._roi_screen_body,
+            text="Pick a bay and camera, then click Open Live Preview.",
+            font=("Segoe UI", 11), bg=BG, fg=TEXT_DIM
+        ).pack(pady=80)
+
+    def _roi_screen_open(self, bay_raw, camera, cfg):
+        """User picked bay/cam. Verify reachable, then render preview."""
+        # Look up the URL
+        if not cfg.has_section(bay_raw):
+            messagebox.showerror(
+                "ROI", f"Bay '{bay_raw}' missing from cameras.ini."
+            )
+            return
+        rtsp_url = cfg.get(bay_raw, camera, fallback="").strip()
+        if not rtsp_url:
+            messagebox.showerror(
+                "ROI",
+                f"No RTSP URL for {bay_raw} / {camera} in cameras.ini."
+            )
+            return
+
+        # Normalize bay name to match recordings folder convention
+        bay_name = _bay_with_space(bay_raw)
+
+        # Verify reachable
+        for w in self._roi_screen_body.winfo_children():
+            w.destroy()
+        verifying = tk.Label(
+            self._roi_screen_body,
+            text=f"Verifying {bay_name} / {camera}…",
+            font=("Segoe UI", 12, "bold"), bg=BG, fg=ACCENT
+        )
+        verifying.pack(pady=40)
+        self.root.update_idletasks()
+
+        def _check_then_render():
+            from services.camera_probe import probe_rtsp
+            ok = probe_rtsp(rtsp_url, timeout_sec=3.0)
+            self.root.after(
+                0, lambda: self._roi_screen_after_check(
+                    ok, bay_name, camera, rtsp_url
+                )
+            )
+
+        threading.Thread(target=_check_then_render, daemon=True).start()
+
+    def _roi_screen_after_check(self, ok, bay_name, camera, rtsp_url):
+        for w in self._roi_screen_body.winfo_children():
+            w.destroy()
+
+        if not ok:
+            tk.Label(
+                self._roi_screen_body,
+                text=f"✗  Camera {bay_name} / {camera} is not reachable.",
+                font=("Segoe UI", 13, "bold"), bg=BG, fg=DANGER
+            ).pack(pady=40)
+            tk.Label(
+                self._roi_screen_body,
+                text="Check the camera power, IP, and credentials.",
+                font=("Segoe UI", 10), bg=BG, fg=TEXT_DIM
+            ).pack()
+            return
+
+        # Set up the inline preview INSIDE the roi screen body
+        # (not _bay_container — that's the bay screen's container).
+        self._bay_container = self._roi_screen_body
+        self._render_inline_preview(bay_name, camera, rtsp_url)
 
     # -------- ROI picker chooser --------
 
@@ -279,46 +424,671 @@ class MainWindow:
         self._clear()
         self._header(f"Select Bays  ·  {collection_type.title()} mode")
 
-        body = tk.Frame(self.root, bg=BG)
-        body.pack(pady=20)
+        # Stop any inline preview from a prior visit
+        self._inline_stop_preview()
 
-        tk.Label(
-            body, text="Which bays do you want to collect from?",
-            font=("Segoe UI", 14, "bold"), bg=BG, fg=TEXT
-        ).pack(pady=(0, 20))
+        # Outer container holds the bay grid AND (when previewing) the
+        # inline preview pane. We swap which one is visible by packing
+        # / forgetting them.
+        self._bay_container = tk.Frame(self.root, bg=BG)
+        self._bay_container.pack(pady=15, fill="both", expand=True)
 
-        # 2-column grid for 8 bays
-        grid = tk.Frame(body, bg=BG)
-        grid.pack()
+        # Initial render of the grid
         self.bay_vars = []
-        for i in range(1, 9):
-            var = tk.BooleanVar()
-            cb = tk.Checkbutton(
-                grid, text=f"Bay {i}", variable=var,
-                font=("Segoe UI", 12),
-                bg=BG, fg=TEXT, activebackground=BG,
-                activeforeground=ACCENT, selectcolor=BG_ALT,
-                highlightthickness=0, bd=0
-            )
-            r, c = divmod(i - 1, 2)
-            cb.grid(row=r, column=c, sticky="w", padx=40, pady=6)
-            self.bay_vars.append(var)
+        self._status_dots = {}
+        self._bay_urls = {}
+        self._build_bay_grid()
 
+        # Bottom button row stays on root (not inside the container)
         btn_row = tk.Frame(self.root, bg=BG)
-        btn_row.pack(pady=30)
-        ttk.Button(
+        btn_row.pack(pady=20)
+        self._bay_next_btn = ttk.Button(
             btn_row, text="Next →", width=18,
             style="Accent.TButton",
             command=self.open_camera_selection
-        ).pack(side="left", padx=8)
-        ttk.Button(
+        )
+        self._bay_next_btn.pack(side="left", padx=8)
+        self._bay_back_btn = ttk.Button(
             btn_row, text="Back", width=14,
             command=self.show_home_page
-        ).pack(side="left", padx=8)
+        )
+        self._bay_back_btn.pack(side="left", padx=8)
+
+        # Probe statuses in the background
+        threading.Thread(
+            target=self._probe_all_bays, daemon=True
+        ).start()
+
+    def _build_bay_grid(self):
+        """Build (or rebuild) the bay grid inside self._bay_container."""
+        cfg = load_camera_config()
+
+        self._bay_grid_frame = tk.Frame(self._bay_container, bg=BG)
+        self._bay_grid_frame.pack(fill="both", expand=True)
+
+        # Top row: title + select-all toggle
+        top_row = tk.Frame(self._bay_grid_frame, bg=BG)
+        top_row.pack(fill="x", padx=40, pady=(0, 10))
+        tk.Label(
+            top_row, text="Which bays do you want to collect from?",
+            font=("Segoe UI", 13, "bold"), bg=BG, fg=TEXT
+        ).pack(side="left")
+
+        self._all_selected = tk.BooleanVar(value=False)
+
+        def toggle_all():
+            new_val = not self._all_selected.get()
+            for v in self.bay_vars:
+                v.set(new_val)
+            self._all_selected.set(new_val)
+            sel_btn.configure(text="Clear All" if new_val else "Select All")
+
+        sel_btn = ttk.Button(
+            top_row, text="Select All", width=12, command=toggle_all
+        )
+        sel_btn.pack(side="right")
+
+        grid = tk.Frame(self._bay_grid_frame, bg=BG)
+        grid.pack(pady=5)
+
+        # Preserve selections across rebuilds
+        existing_selected = [v.get() for v in self.bay_vars] \
+            if self.bay_vars else [False] * 8
+
+        self.bay_vars = []
+        self._status_dots = {}
+
+        for i in range(1, 9):
+            bay_name = f"Bay {i}"
+            ini_section = f"Bay{i}"
+            truck_url = ""
+            conveyor_url = ""
+            if cfg.has_section(ini_section):
+                truck_url = cfg.get(ini_section, "truck",
+                                    fallback="").strip()
+                conveyor_url = cfg.get(ini_section, "conveyor",
+                                       fallback="").strip()
+            self._bay_urls[bay_name] = {
+                "truck": truck_url, "conveyor": conveyor_url
+            }
+
+            row = tk.Frame(grid, bg=BG)
+            r, c = divmod(i - 1, 2)
+            row.grid(row=r, column=c, sticky="w", padx=20, pady=4)
+
+            dot = tk.Label(
+                row, text="●", font=("Segoe UI", 14),
+                bg=BG, fg=TEXT_DIM
+            )
+            dot.pack(side="left", padx=(0, 6))
+            self._status_dots[bay_name] = dot
+
+            var = tk.BooleanVar(value=existing_selected[i - 1])
+            tk.Checkbutton(
+                row, text=bay_name, variable=var,
+                font=("Segoe UI", 12),
+                bg=BG, fg=TEXT, activebackground=BG,
+                activeforeground=ACCENT, selectcolor=BG_ALT,
+                highlightthickness=0, bd=0, width=8, anchor="w"
+            ).pack(side="left")
+            self.bay_vars.append(var)
+
+            ttk.Button(
+                row, text="📺 Preview", width=11,
+                command=lambda b=bay_name: self._open_preview(b)
+            ).pack(side="left", padx=8)
+
+    def _probe_all_bays(self):
+        """Background-probe each bay and update its status dot."""
+        from services.camera_probe import bay_status
+        for bay, urls in self._bay_urls.items():
+            status = bay_status(
+                urls["truck"], urls["conveyor"], timeout_sec=3.0
+            )
+            color = {
+                "ok": SUCCESS,
+                "down": DANGER,
+                "unknown": TEXT_DIM,
+            }.get(status, TEXT_DIM)
+            self.root.after(
+                0, lambda b=bay, c=color: self._update_dot(b, c)
+            )
+
+    def _update_dot(self, bay_name, color):
+        dot = self._status_dots.get(bay_name)
+        if dot is None:
+            return
+        try:
+            dot.configure(fg=color)
+        except tk.TclError:
+            pass
+
+    def _open_preview(self, bay_name):
+        """
+        Open the preview INLINE - swaps the bay grid out for a preview
+        pane in the same window. Asks which camera first if both are
+        configured.
+        """
+        urls = self._bay_urls.get(bay_name, {})
+        truck_url = urls.get("truck", "")
+        conveyor_url = urls.get("conveyor", "")
+
+        if not truck_url and not conveyor_url:
+            messagebox.showerror(
+                "Preview",
+                f"No RTSP URL configured for {bay_name} in cameras.ini."
+            )
+            return
+
+        # Hide the grid + bottom buttons
+        self._bay_grid_frame.pack_forget()
+        self._bay_next_btn.master.pack_forget()
+
+        # Single-camera shortcut
+        if truck_url and not conveyor_url:
+            self._render_inline_preview(bay_name, "truck", truck_url)
+            return
+        if conveyor_url and not truck_url:
+            self._render_inline_preview(bay_name, "conveyor", conveyor_url)
+            return
+
+        # Both configured - render an inline chooser
+        self._render_inline_chooser(bay_name, truck_url, conveyor_url)
+
+    def _render_inline_chooser(self, bay_name, truck_url, conveyor_url):
+        """Inline 'Which camera?' picker inside the bay container."""
+        self._inline_preview_frame = tk.Frame(self._bay_container, bg=BG)
+        self._inline_preview_frame.pack(fill="both", expand=True,
+                                        pady=20)
+
+        tk.Label(
+            self._inline_preview_frame,
+            text=f"Preview — {bay_name}",
+            font=("Segoe UI", 14, "bold"),
+            bg=BG, fg=ACCENT
+        ).pack(pady=(10, 5))
+
+        tk.Label(
+            self._inline_preview_frame,
+            text="Which camera?",
+            font=("Segoe UI", 12),
+            bg=BG, fg=TEXT_DIM
+        ).pack(pady=(5, 25))
+
+        btn_row = tk.Frame(self._inline_preview_frame, bg=BG)
+        btn_row.pack()
+
+        def pick(camera, url):
+            # Tear down chooser, render preview
+            self._inline_preview_frame.destroy()
+            self._inline_preview_frame = None
+            self._render_inline_preview(bay_name, camera, url)
+
+        ttk.Button(
+            btn_row, text="🚚  Truck", width=16,
+            style="Accent.TButton",
+            command=lambda: pick("truck", truck_url)
+        ).pack(side="left", padx=10)
+
+        ttk.Button(
+            btn_row, text="🛢  Conveyor", width=16,
+            style="Accent.TButton",
+            command=lambda: pick("conveyor", conveyor_url)
+        ).pack(side="left", padx=10)
+
+        ttk.Button(
+            self._inline_preview_frame, text="Cancel", width=12,
+            command=self._close_inline_preview
+        ).pack(pady=30)
+
+    def _render_inline_preview(self, bay_name, camera, rtsp_url):
+        """
+        Render the live RTSP stream inline on a Canvas (so we can draw
+        an ROI box on top of the moving video).
+        """
+        import cv2
+        from PIL import Image, ImageTk
+        from services.roi_service import get_roi
+
+        self._inline_preview_frame = tk.Frame(self._bay_container, bg=BG)
+        self._inline_preview_frame.pack(fill="both", expand=True, pady=8)
+
+        # Header
+        tk.Label(
+            self._inline_preview_frame,
+            text=f"●  Live — {bay_name} / {camera}",
+            font=("Segoe UI", 13, "bold"),
+            bg=BG, fg=ACCENT
+        ).pack(pady=(5, 3))
+
+        self._inline_status = tk.Label(
+            self._inline_preview_frame,
+            text="Connecting...",
+            font=("Segoe UI", 10),
+            bg=BG, fg=TEXT_DIM
+        )
+        self._inline_status.pack(pady=(0, 6))
+
+        # The live video Canvas - sized for typical RTSP frame
+        CANVAS_W, CANVAS_H = 720, 405
+        self._inline_canvas = tk.Canvas(
+            self._inline_preview_frame,
+            width=CANVAS_W, height=CANVAS_H,
+            bg=BG_ALT, highlightthickness=0, cursor="cross"
+        )
+        self._inline_canvas.pack(padx=20, pady=4)
+        # Canvas item id for the video image (replaced each frame)
+        self._inline_canvas_img_id = None
+        self._inline_canvas_size = (CANVAS_W, CANVAS_H)
+
+        # Bay/camera/ROI state for save
+        self._roi_bay = bay_name
+        self._roi_camera = camera
+
+        # Existing ROI (in ORIGINAL pixel coords) - draw it
+        # immediately as a starting suggestion
+        self._roi_original_box = get_roi(bay_name, camera)
+        self._roi_canvas_box = None  # canvas-space rectangle id
+        self._roi_drag_start = None
+        self._video_disp_size = None  # set as frames arrive
+        self._video_orig_size = None
+
+        # Bind ROI interactions (draw new / move / resize)
+        self._inline_canvas.bind("<ButtonPress-1>",
+                                 self._on_roi_press)
+        self._inline_canvas.bind("<B1-Motion>", self._on_roi_drag)
+        self._inline_canvas.bind("<ButtonRelease-1>",
+                                 self._on_roi_release)
+        # Drag state
+        self._roi_action = None  # "draw" | "move" | "resize"
+        self._roi_handle_idx = None
+        self._roi_handle_ids = []  # canvas item ids for 8 handles
+        self._roi_press_xy = None
+        self._roi_start_coords = None  # box coords at drag start
+
+        # Button row
+        btn_row = tk.Frame(self._inline_preview_frame, bg=BG)
+        btn_row.pack(pady=10)
+
+        ttk.Button(
+            btn_row, text="💾 Save ROI", width=14,
+            style="Accent.TButton",
+            command=self._save_roi_from_canvas
+        ).pack(side="left", padx=6)
+
+        ttk.Button(
+            btn_row, text="✕ Clear ROI", width=14,
+            command=self._clear_roi_from_canvas
+        ).pack(side="left", padx=6)
+
+        ttk.Button(
+            btn_row, text="Close Preview", width=16,
+            command=self._close_inline_preview
+        ).pack(side="left", padx=6)
+
+        tk.Label(
+            self._inline_preview_frame,
+            text="Tip: drag a box on the video to set a region of interest.",
+            font=("Segoe UI", 9), bg=BG, fg=TEXT_DIM
+        ).pack(pady=(0, 5))
+
+        # Live-stream state
+        self._inline_running = True
+        self._inline_cap = None
+        self._inline_tk_img = None
+        self._inline_after_id = None
+
+        # Worker: open the stream
+        def _open():
+            try:
+                cap = cv2.VideoCapture(rtsp_url, cv2.CAP_FFMPEG)
+                if not cap.isOpened():
+                    self.root.after(0, lambda: self._inline_status.configure(
+                        text="Could not connect to stream.",
+                        fg=DANGER))
+                    return
+                self._inline_cap = cap
+                self.root.after(0, lambda: self._inline_status.configure(
+                    text="Connected", fg=ACCENT))
+                self.root.after(0, self._inline_render_tick)
+            except Exception as exc:
+                self.root.after(0, lambda: self._inline_status.configure(
+                    text=f"Error: {exc}", fg=DANGER))
+
+        threading.Thread(target=_open, daemon=True).start()
+
+    def _inline_render_tick(self):
+        if not self._inline_running or self._inline_cap is None:
+            return
+        try:
+            ret, frame = self._inline_cap.read()
+        except Exception:
+            ret = False
+
+        if not ret:
+            try:
+                self._inline_status.configure(
+                    text="Stream dropped — retrying…",
+                    fg="#ffcc66"
+                )
+            except tk.TclError:
+                return
+            self._inline_after_id = self.root.after(
+                500, self._inline_render_tick
+            )
+            return
+
+        import cv2
+        from PIL import Image, ImageTk
+
+        canvas_w, canvas_h = self._inline_canvas_size
+        orig_h, orig_w = frame.shape[:2]
+        scale = min(canvas_w / orig_w, canvas_h / orig_h, 1.0)
+        disp_w, disp_h = int(orig_w * scale), int(orig_h * scale)
+
+        # Remember sizes so the ROI math knows how to scale
+        self._video_disp_size = (disp_w, disp_h)
+        self._video_orig_size = (orig_w, orig_h)
+        self._video_scale = scale
+
+        resized = cv2.resize(frame, (disp_w, disp_h))
+        rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
+        try:
+            pil_img = Image.fromarray(rgb)
+            self._inline_tk_img = ImageTk.PhotoImage(pil_img)
+
+            # Center the image in the canvas
+            x_offset = (canvas_w - disp_w) // 2
+            y_offset = (canvas_h - disp_h) // 2
+            self._video_offset = (x_offset, y_offset)
+
+            if self._inline_canvas_img_id is None:
+                self._inline_canvas_img_id = (
+                    self._inline_canvas.create_image(
+                        x_offset, y_offset, anchor="nw",
+                        image=self._inline_tk_img
+                    )
+                )
+            else:
+                self._inline_canvas.itemconfigure(
+                    self._inline_canvas_img_id,
+                    image=self._inline_tk_img
+                )
+
+            # If an ROI is saved but we haven't drawn it yet, draw it now
+            # in canvas-space (scaled from original pixel coords).
+            if (self._roi_canvas_box is None
+                    and self._roi_original_box is not None):
+                self._draw_existing_roi_on_canvas()
+
+            # Keep ROI rectangle (and handles) on top of the new frame
+            if self._roi_canvas_box is not None:
+                try:
+                    self._inline_canvas.tag_raise(self._roi_canvas_box)
+                    for h in self._roi_handle_ids:
+                        self._inline_canvas.tag_raise(h)
+                except tk.TclError:
+                    pass
+        except (tk.TclError, RuntimeError):
+            return
+
+        self._inline_after_id = self.root.after(
+            66, self._inline_render_tick
+        )
+
+    def _draw_existing_roi_on_canvas(self):
+        """Draw a previously-saved ROI on the live canvas."""
+        if self._video_disp_size is None or self._video_offset is None:
+            return
+        x1o, y1o, x2o, y2o = self._roi_original_box
+        s = self._video_scale
+        ox, oy = self._video_offset
+        x1 = ox + x1o * s
+        y1 = oy + y1o * s
+        x2 = ox + x2o * s
+        y2 = oy + y2o * s
+        self._roi_canvas_box = self._inline_canvas.create_rectangle(
+            x1, y1, x2, y2, outline=ACCENT, width=2, tags="roi"
+        )
+        self._redraw_handles()
+
+    # Indices for the 8 handles:
+    #   0  1  2
+    #   3     4
+    #   5  6  7
+    _HANDLE_SIZE = 8  # pixels
+
+    def _handle_centers(self, x1, y1, x2, y2):
+        """Return list of 8 (cx, cy) handle centers given a box."""
+        mx, my = (x1 + x2) / 2, (y1 + y2) / 2
+        return [
+            (x1, y1), (mx, y1), (x2, y1),
+            (x1, my),           (x2, my),
+            (x1, y2), (mx, y2), (x2, y2),
+        ]
+
+    def _redraw_handles(self):
+        """Recreate the 8 handle squares around the current ROI box."""
+        for h in self._roi_handle_ids:
+            try: self._inline_canvas.delete(h)
+            except tk.TclError: pass
+        self._roi_handle_ids = []
+
+        if self._roi_canvas_box is None:
+            return
+        x1, y1, x2, y2 = self._inline_canvas.coords(self._roi_canvas_box)
+        s = self._HANDLE_SIZE
+        for cx, cy in self._handle_centers(x1, y1, x2, y2):
+            hid = self._inline_canvas.create_rectangle(
+                cx - s // 2, cy - s // 2,
+                cx + s // 2, cy + s // 2,
+                outline=ACCENT, fill=BG_ALT, width=1, tags="roi_handle"
+            )
+            self._roi_handle_ids.append(hid)
+
+    def _hit_test(self, x, y):
+        """
+        Decide what the press at (x,y) means:
+          ("resize", handle_idx)  - on one of the 8 handles
+          ("move", None)          - inside the existing box
+          ("draw", None)          - outside any box / no box
+        """
+        if self._roi_canvas_box is None:
+            return ("draw", None)
+        x1, y1, x2, y2 = self._inline_canvas.coords(self._roi_canvas_box)
+        # Check handles first (give them generous touch area)
+        s = self._HANDLE_SIZE
+        for i, (cx, cy) in enumerate(
+                self._handle_centers(x1, y1, x2, y2)):
+            if abs(x - cx) <= s and abs(y - cy) <= s:
+                return ("resize", i)
+        # Inside the box?
+        if (min(x1, x2) <= x <= max(x1, x2)
+                and min(y1, y2) <= y <= max(y1, y2)):
+            return ("move", None)
+        return ("draw", None)
+
+    def _on_roi_press(self, evt):
+        action, handle_idx = self._hit_test(evt.x, evt.y)
+        self._roi_action = action
+        self._roi_handle_idx = handle_idx
+        self._roi_press_xy = (evt.x, evt.y)
+
+        if action == "draw":
+            # Start fresh box
+            if self._roi_canvas_box is not None:
+                try:
+                    self._inline_canvas.delete(self._roi_canvas_box)
+                except tk.TclError: pass
+            self._roi_canvas_box = self._inline_canvas.create_rectangle(
+                evt.x, evt.y, evt.x, evt.y,
+                outline=ACCENT, width=2, tags="roi"
+            )
+            self._roi_start_coords = (evt.x, evt.y, evt.x, evt.y)
+        else:
+            # Remember the box's coords at the start of move/resize
+            self._roi_start_coords = self._inline_canvas.coords(
+                self._roi_canvas_box
+            )
+
+        self._redraw_handles()
+
+    def _on_roi_drag(self, evt):
+        if self._roi_action is None or self._roi_canvas_box is None:
+            return
+        px, py = self._roi_press_xy
+        dx, dy = evt.x - px, evt.y - py
+        sx1, sy1, sx2, sy2 = self._roi_start_coords
+
+        if self._roi_action == "draw":
+            self._inline_canvas.coords(
+                self._roi_canvas_box, sx1, sy1, evt.x, evt.y
+            )
+        elif self._roi_action == "move":
+            self._inline_canvas.coords(
+                self._roi_canvas_box,
+                sx1 + dx, sy1 + dy, sx2 + dx, sy2 + dy
+            )
+        elif self._roi_action == "resize":
+            i = self._roi_handle_idx
+            nx1, ny1, nx2, ny2 = sx1, sy1, sx2, sy2
+            # 0..7 correspond to TL, T, TR, L, R, BL, B, BR
+            if i in (0, 3, 5):   # left edge moves
+                nx1 = sx1 + dx
+            if i in (2, 4, 7):   # right edge moves
+                nx2 = sx2 + dx
+            if i in (0, 1, 2):   # top edge moves
+                ny1 = sy1 + dy
+            if i in (5, 6, 7):   # bottom edge moves
+                ny2 = sy2 + dy
+            self._inline_canvas.coords(
+                self._roi_canvas_box, nx1, ny1, nx2, ny2
+            )
+
+        self._redraw_handles()
+
+    def _on_roi_release(self, _evt):
+        # Normalize so x1<x2, y1<y2 (so resizing through a side flips
+        # cleanly without flipped coords).
+        if self._roi_canvas_box is not None:
+            x1, y1, x2, y2 = self._inline_canvas.coords(
+                self._roi_canvas_box
+            )
+            x1, x2 = sorted([x1, x2])
+            y1, y2 = sorted([y1, y2])
+            self._inline_canvas.coords(
+                self._roi_canvas_box, x1, y1, x2, y2
+            )
+            self._redraw_handles()
+        self._roi_action = None
+        self._roi_handle_idx = None
+        self._roi_press_xy = None
+        self._roi_start_coords = None
+
+    def _save_roi_from_canvas(self):
+        """Convert the canvas rectangle to original pixel space and save."""
+        if self._roi_canvas_box is None:
+            messagebox.showwarning(
+                "ROI", "Draw a box on the live video first."
+            )
+            return
+        if self._video_disp_size is None or self._video_offset is None:
+            messagebox.showerror("ROI", "Video not ready yet.")
+            return
+
+        x1, y1, x2, y2 = self._inline_canvas.coords(self._roi_canvas_box)
+        x1, x2 = sorted([x1, x2])
+        y1, y2 = sorted([y1, y2])
+
+        # Strip the offset, then unscale
+        ox, oy = self._video_offset
+        s = self._video_scale
+        ox1 = int(max(0, (x1 - ox) / s))
+        oy1 = int(max(0, (y1 - oy) / s))
+        ox2 = int(max(0, (x2 - ox) / s))
+        oy2 = int(max(0, (y2 - oy) / s))
+
+        if ox2 - ox1 < 5 or oy2 - oy1 < 5:
+            messagebox.showwarning("ROI", "Box too small.")
+            return
+
+        from services.roi_service import set_roi
+        set_roi(self._roi_bay, self._roi_camera, ox1, oy1, ox2, oy2)
+        self._roi_original_box = (ox1, oy1, ox2, oy2)
+        messagebox.showinfo(
+            "ROI",
+            f"Saved ROI for {self._roi_bay}/{self._roi_camera}\n"
+            f"({ox1},{oy1}) → ({ox2},{oy2})"
+        )
+
+    def _clear_roi_from_canvas(self):
+        from services.roi_service import clear_roi
+        clear_roi(self._roi_bay, self._roi_camera)
+        self._roi_original_box = None
+        if self._roi_canvas_box is not None:
+            try:
+                self._inline_canvas.delete(self._roi_canvas_box)
+            except tk.TclError:
+                pass
+            self._roi_canvas_box = None
+        # Remove handles too
+        for h in self._roi_handle_ids:
+            try: self._inline_canvas.delete(h)
+            except tk.TclError: pass
+        self._roi_handle_ids = []
+        messagebox.showinfo("ROI", "Cleared.")
+
+    def _inline_stop_preview(self):
+        """Tear down inline preview state without restoring grid."""
+        self._inline_running = getattr(self, "_inline_running", False)
+        self._inline_running = False
+        aid = getattr(self, "_inline_after_id", None)
+        if aid is not None:
+            try: self.root.after_cancel(aid)
+            except tk.TclError: pass
+            self._inline_after_id = None
+        cap = getattr(self, "_inline_cap", None)
+        if cap is not None:
+            try: cap.release()
+            except Exception: pass
+            self._inline_cap = None
+        frame = getattr(self, "_inline_preview_frame", None)
+        if frame is not None:
+            try: frame.destroy()
+            except tk.TclError: pass
+            self._inline_preview_frame = None
+
+    def _close_inline_preview(self):
+        """
+        Stop the preview. If we're on the bay screen, restore the
+        grid + bottom buttons; if we're on the standalone ROI screen,
+        go home.
+        """
+        self._inline_stop_preview()
+
+        # Try to restore the bay grid (only exists on the bay screen)
+        grid = getattr(self, "_bay_grid_frame", None)
+        next_btn = getattr(self, "_bay_next_btn", None)
+        on_bay_screen = False
+        if grid is not None and next_btn is not None:
+            try:
+                if grid.winfo_exists():
+                    grid.pack(fill="both", expand=True)
+                    next_btn.master.pack(pady=20)
+                    on_bay_screen = True
+            except tk.TclError:
+                pass
+
+        if not on_bay_screen:
+            # Came from the ROI screen — just return home
+            self.show_home_page()
 
     # -------- CAMERAS --------
 
     def open_camera_selection(self):
+        # If user clicked Next while inline preview is open, stop it
+        if hasattr(self, "_inline_stop_preview"):
+            self._inline_stop_preview()
         selected_bays = [
             f"Bay {i+1}" for i, v in enumerate(self.bay_vars) if v.get()
         ]
@@ -704,10 +1474,10 @@ class MainWindow:
             "Accent.TButton", "AccentPulse.TButton",
             interval_ms=700
         )
-        ttk.Button(
-            btn_row, text="Back", width=14,
-            command=self.open_collection_settings
-        ).pack(side="left", padx=8)
+        # ttk.Button(
+        #     btn_row, text="Back", width=14,
+        #     command=self.open_collection_settings
+        # ).pack(side="left", padx=8)
 
     def _format_cameras(self):
         parts = []
@@ -828,7 +1598,6 @@ class MainWindow:
                      f"{info['video']}"
             )
         elif stage == "detection_done":
-            # One video completed in image mode
             try:
                 self.progress_bar.step(1)
             except tk.TclError:
@@ -837,7 +1606,6 @@ class MainWindow:
                 text=f"Detections so far: {info['running_total']}"
             )
         elif stage == "chunks_saved":
-            # One video completed in video mode
             try:
                 self.progress_bar.step(1)
             except tk.TclError:
@@ -848,14 +1616,11 @@ class MainWindow:
             )
 
     def _stop_animations(self):
-        """Stop any running animations (spinner, dots, pulse)."""
         for attr in ("_spinner_stop", "_dots_stop", "_pulse_stop"):
             stopper = getattr(self, attr, None)
             if stopper is not None:
-                try:
-                    stopper()
-                except Exception:
-                    pass
+                try: stopper()
+                except Exception: pass
                 setattr(self, attr, None)
 
     def _show_results(self, payload):

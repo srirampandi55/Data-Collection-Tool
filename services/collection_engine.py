@@ -10,11 +10,21 @@ from services.video_chunker import save_video_chunks
 COLLECTIONS_ROOT = "outputs/collections"
 
 
+def _collections_root():
+    """Honor user-configured outputs path, else default."""
+    try:
+        from services.settings_service import load_settings
+        p = load_settings().get("outputs_path", COLLECTIONS_ROOT)
+        return p or COLLECTIONS_ROOT
+    except Exception:
+        return COLLECTIONS_ROOT
+
+
 def _build_run_folder(request_data):
     stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     bays = request_data.get("bays") or []
     bay_tag = "-".join(b.replace(" ", "") for b in bays) or "AllBays"
-    folder = os.path.join(COLLECTIONS_ROOT, f"{stamp}_{bay_tag}")
+    folder = os.path.join(_collections_root(), f"{stamp}_{bay_tag}")
     os.makedirs(folder, exist_ok=True)
     return folder
 
@@ -77,21 +87,30 @@ def run_collection(request_data, progress_callback=None):
 
         if collection_type == "video":
             chunk_size = request_data.get("chunk_size", 5)
+            # Use saved ROI for this camera, if any
+            try:
+                from services.roi_service import get_roi
+                roi = get_roi(bay, camera)
+            except Exception:
+                roi = None
             saved_chunks = save_video_chunks(
                 video_path, target_folder, chunk_size,
-                filename_prefix=f"{video_stamp}_chunk"
+                filename_prefix=f"{video_stamp}_chunk",
+                roi=roi
             )
             total_chunks += len(saved_chunks)
             for chunk_path in saved_chunks:
                 all_results.append({
                     "bay": bay, "camera": camera,
-                    "video": video_path, "chunk": chunk_path
+                    "video": video_path, "chunk": chunk_path,
+                    "roi_applied": roi is not None
                 })
             if progress_callback:
                 progress_callback("chunks_saved", {
                     "video": video_path,
                     "chunks": len(saved_chunks),
-                    "target_folder": target_folder
+                    "target_folder": target_folder,
+                    "roi_applied": roi is not None
                 })
             continue
 

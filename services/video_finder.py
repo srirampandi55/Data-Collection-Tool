@@ -4,6 +4,16 @@ import os
 RECORDINGS_ROOT = "recordings"
 
 
+def _recordings_root():
+    """Honor user-configured recordings folder, else default."""
+    try:
+        from services.settings_service import load_settings
+        p = load_settings().get("recordings_path", RECORDINGS_ROOT)
+        return p or RECORDINGS_ROOT
+    except Exception:
+        return RECORDINGS_ROOT
+
+
 def find_videos(request_data):
     """
     Returns:
@@ -17,16 +27,18 @@ def find_videos(request_data):
     ]
     """
 
+    recordings_root = _recordings_root()
+
     print("\n" + "=" * 80)
     print("VIDEO FINDER STARTED")
     print("=" * 80)
 
     print(
         f"Recordings Root : "
-        f"{os.path.abspath(RECORDINGS_ROOT)}"
+        f"{os.path.abspath(recordings_root)}"
     )
 
-    if not os.path.isdir(RECORDINGS_ROOT):
+    if not os.path.isdir(recordings_root):
 
         print(
             f"[ERROR] Recordings folder "
@@ -35,7 +47,7 @@ def find_videos(request_data):
 
         print(
             f"Expected Path : "
-            f"{os.path.abspath(RECORDINGS_ROOT)}"
+            f"{os.path.abspath(recordings_root)}"
         )
 
         return []
@@ -78,7 +90,7 @@ def find_videos(request_data):
         for variant in bay_variants:
 
             candidate = os.path.join(
-                RECORDINGS_ROOT,
+                recordings_root,
                 variant
             )
 

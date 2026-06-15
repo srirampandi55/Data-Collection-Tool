@@ -1,32 +1,84 @@
 """
 Central UI theme + small animation helpers.
 
-Palette: modern dark with neon cyan accent.
+Two palettes: dark (neon cyan on slate) and light (cyan on soft white).
+The palette is selected at IMPORT TIME by reading config/app_settings.json
+"theme_mode" (default = "dark"). Changing the theme requires an app
+restart so all already-captured color constants pick up the new values.
 """
+import json
+import os
 import tkinter as tk
 from tkinter import ttk
 
 
-# -------- Colors --------
+# -------- Palettes --------
 
-BG        = "#1e1e2e"   # main window background
-BG_ALT    = "#252537"   # cards / panels / inputs
-BG_HOVER  = "#2e2e44"   # card hover
-BORDER    = "#3a3a52"   # subtle borders
+_PALETTE_DARK = {
+    "BG":             "#1e1e2e",
+    "BG_ALT":         "#252537",
+    "BG_HOVER":       "#2e2e44",
+    "BORDER":         "#3a3a52",
+    "TEXT":           "#e6e6f0",
+    "TEXT_DIM":       "#9090a8",
+    "TEXT_MUTE":      "#5e5e75",
+    "ACCENT":         "#00d4ff",
+    "ACCENT_HOVER":   "#33dfff",
+    "ACCENT_PRESSED": "#0099bb",
+    "SUCCESS":        "#7df09a",
+    "WARNING":        "#ffcc66",
+    "DANGER":         "#ff6b9d",
+    "HEADER_BG":      "#0f1320",
+}
 
-TEXT      = "#e6e6f0"   # primary text
-TEXT_DIM  = "#9090a8"   # secondary text / hints
-TEXT_MUTE = "#5e5e75"   # disabled / placeholders
+_PALETTE_LIGHT = {
+    "BG":             "#f5f5fa",
+    "BG_ALT":         "#ffffff",
+    "BG_HOVER":       "#e9eaf3",
+    "BORDER":         "#d0d4e0",
+    "TEXT":           "#1c1f2b",
+    "TEXT_DIM":       "#5d6275",
+    "TEXT_MUTE":      "#9aa0b3",
+    "ACCENT":         "#00a8cc",
+    "ACCENT_HOVER":   "#33b8d6",
+    "ACCENT_PRESSED": "#007a9c",
+    "SUCCESS":        "#28a76b",
+    "WARNING":        "#c47900",
+    "DANGER":         "#d6275f",
+    "HEADER_BG":      "#1c2030",
+}
 
-ACCENT          = "#00d4ff"   # neon cyan
-ACCENT_HOVER    = "#33dfff"
-ACCENT_PRESSED  = "#0099bb"
 
-SUCCESS = "#7df09a"     # lime
-WARNING = "#ffcc66"     # amber
-DANGER  = "#ff6b9d"     # neon pink
+def _load_saved_mode():
+    """Read theme_mode from config/app_settings.json, default 'dark'."""
+    settings_path = "config/app_settings.json"
+    try:
+        if os.path.exists(settings_path):
+            with open(settings_path) as f:
+                return json.load(f).get("theme_mode", "dark")
+    except Exception:
+        pass
+    return "dark"
 
-HEADER_BG = "#0f1320"   # darker bar across top of every screen
+
+MODE = _load_saved_mode()
+_palette = _PALETTE_LIGHT if MODE == "light" else _PALETTE_DARK
+
+# Expose as module-level constants (backward compatible)
+BG             = _palette["BG"]
+BG_ALT         = _palette["BG_ALT"]
+BG_HOVER       = _palette["BG_HOVER"]
+BORDER         = _palette["BORDER"]
+TEXT           = _palette["TEXT"]
+TEXT_DIM       = _palette["TEXT_DIM"]
+TEXT_MUTE      = _palette["TEXT_MUTE"]
+ACCENT         = _palette["ACCENT"]
+ACCENT_HOVER   = _palette["ACCENT_HOVER"]
+ACCENT_PRESSED = _palette["ACCENT_PRESSED"]
+SUCCESS        = _palette["SUCCESS"]
+WARNING        = _palette["WARNING"]
+DANGER         = _palette["DANGER"]
+HEADER_BG      = _palette["HEADER_BG"]
 
 
 # -------- Font helpers --------
@@ -46,8 +98,21 @@ def font_small(size=9):
 
 # -------- ttk styling --------
 
+def apply_styles(root):
+    """
+    Apply ttk styles using whichever palette was loaded at import time.
+    Call this once on app start. To change the palette, save the new
+    'theme_mode' to app_settings.json and restart the app.
+    """
+    return apply_dark_styles(root)
+
+
 def apply_dark_styles(root):
-    """Configure ttk to look dark + apply theme."""
+    """
+    Configure ttk styles. Despite the name, this works for both dark
+    and light palettes (the module-level constants change based on the
+    saved theme_mode).
+    """
     style = ttk.Style(root)
     try:
         style.theme_use("clam")  # clam allows the most color overrides
